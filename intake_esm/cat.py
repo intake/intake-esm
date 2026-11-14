@@ -373,6 +373,13 @@ class ESMCatalogModel(pydantic.BaseModel):
             self._driver = PandasCsvReader(self.catalog_file, storage_options, **read_kwargs)
         elif df_reader == 'polars':
             self._driver = PolarsCsvReader(self.catalog_file, storage_options, **read_kwargs)
+        elif df_reader == 'infer':
+            if _is_parquet(self.catalog_file):
+                self._driver = PolarsParquetReader(
+                    self.catalog_file, storage_options, **read_kwargs
+                )
+            else:
+                self._driver = PandasCsvReader(self.catalog_file, storage_options, **read_kwargs)
         else:
             raise ValueError(
                 f'df_reader must be one of "polars", "pandas", or " infer".  "Received df_reader={df_reader}'
