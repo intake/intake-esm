@@ -4,7 +4,9 @@ import datetime
 import json
 import os
 import typing
+import warnings
 from abc import ABC, abstractmethod
+from ast import literal_eval
 
 import fsspec
 import pandas as pd
@@ -94,9 +96,11 @@ class FramesModel(pydantic.BaseModel):
         """Return a series of the number of unique values for each column in the catalog."""
         return pd.Series(
             {
-                colname: self.polars.get_column(colname).explode().n_unique()
-                if self.polars.schema[colname] == pl.List
-                else self.polars.get_column(colname).n_unique()
+                colname: (
+                    self.polars.get_column(colname).explode().n_unique()
+                    if self.polars.schema[colname] == pl.List
+                    else self.polars.get_column(colname).n_unique()
+                )
                 for colname in self.polars.columns
             }
         )
@@ -146,7 +150,11 @@ class PolarsCsvReader(CatalogFileReader):
         """Read a catalog file stored as a csv using polars"""
         converters = self.read_kwargs.pop('converters', {})  # Hack
         schema_overrides = self.read_kwargs.get('schema_overrides', {})
-        iterable_dtypes = {k: v for k, v in schema_overrides.items() if k in converters}
+        iterable_dtypes = {
+            k: v
+            for k, v in schema_overrides.items()
+            if k in converters and converters[k] is literal_eval
+        }
         if iterable_dtypes:
             self.read_kwargs['schema_overrides'] = {
                 k: v for k, v in schema_overrides.items() if k not in converters
@@ -187,9 +195,19 @@ class PolarsParquetReader(CatalogFileReader):
         **read_kwargs,
     ):
         if read_kwargs.get('converters') is not None:
-            # Pop them out - they're being used to read iterable columns, but parquet
-            # supports that out of the box.
-            read_kwargs.pop('converters')
+            # Polars read_parquet does not support converters, so we need to remove them from the read_kwargs
+            # And warn if anuything other than literal_eval is used as a converter, since that will not work with polars
+            _mistaken_converters = [
+                k for k, v in read_kwargs.get('converters', {}).items() if v is not literal_eval
+            ]
+            if _mistaken_converters:
+                warnings.warn(
+                    f'PolarsParquetReader does not support converters other than literal_eval. '
+                    f'The following columns will not be converted: {_mistaken_converters}',
+                    UserWarning,
+                    stacklevel=2,
+                )
+            read_kwargs.pop('converters', None)
         super().__init__(catalog_file, storage_options, **read_kwargs)
 
     def read(self) -> None:
@@ -221,7 +239,8 @@ class PandasCsvReader(CatalogFileReader):
             storage_options=self.storage_options,
             **self.read_kwargs,
         )
-        if iterable_columns := list(self.read_kwargs.get('converters', {}).keys()):
+        if iterable_coldict := self.read_kwargs.get('converters', {}):
+            iterable_columns = [k for k, v in iterable_coldict.items() if v is literal_eval]
             df[iterable_columns] = df[iterable_columns].map(tuple)
         self._frames = FramesModel(df=df)
 
@@ -247,8 +266,6 @@ class CatalogFileWriter:
     data embedded in the json file.
     """
 
-    mapper: fsspec.FSMap = None
-
     @classmethod
     def write(
         cls,
@@ -256,6 +273,7 @@ class CatalogFileWriter:
         df: pd.DataFrame,
         name: str,
         *,
+        columns_with_iterables: list[str] | None = None,
         write_kwargs: dict,
         directory: str | None = None,
         catalog_type: str = 'dict',
@@ -263,8 +281,8 @@ class CatalogFileWriter:
         json_dump_kwargs: dict | None = None,
         storage_options: dict[str, typing.Any] | None = None,
     ) -> None:
-        data, fs, json_file_name = cls._common(name, directory, storage_options, data)
-        _tmp_df = cls._prepare_dataframe(df)
+        data, fs, json_file_name, mapper = cls._common(name, directory, storage_options, data)
+        _tmp_df = cls._prepare_dataframe(df, columns_with_iterables or [])
 
         data['catalog_dict'] = _tmp_df.to_dict(orient='records')
 
@@ -276,22 +294,22 @@ class CatalogFileWriter:
         print(f'Successfully wrote ESM catalog json file to: {json_file_name}')
 
     @staticmethod
-    def _prepare_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    def _prepare_dataframe(df: pd.DataFrame, columns_with_iterables: list[str]) -> pd.DataFrame:
         """Iterable columns are held as tuples (or arrays) internally, but are always
-        written out as lists, regardless of the bracket style in the original catalog file."""
+        written out as lists, regardless of the bracket style in the original catalog file.
+        """
         result = df.copy(deep=True)
-        for colname in FramesModel(df=df).columns_with_iterables:
+        for colname in columns_with_iterables:
             result[colname] = result[colname].astype(object).apply(list)
         return result
 
-    @classmethod
+    @staticmethod
     def _common(
-        cls,
         name: str,
         directory: str | None,
         storage_options: dict[str, typing.Any] | None,
         data: dict,
-    ) -> tuple[dict, typing.Any, str]:
+    ) -> tuple[dict, typing.Any, str, fsspec.FSMap]:
         """
         Common functionality for writing catalog files.
         """
@@ -302,9 +320,9 @@ class CatalogFileWriter:
 
         # Configure the fsspec mapper and associated filenames
         storage_options = storage_options if storage_options is not None else {}
-        cls.mapper = fsspec.get_mapper(f'{directory}', **storage_options)
-        fs = cls.mapper.fs
-        json_file_name = fs.unstrip_protocol(f'{cls.mapper.root}/{name}.json')
+        mapper = fsspec.get_mapper(f'{directory}', **storage_options)
+        fs = mapper.fs
+        json_file_name = fs.unstrip_protocol(f'{mapper.root}/{name}.json')
 
         for key in {'catalog_dict', 'catalog_file'}:
             data.pop(key, None)
@@ -314,7 +332,7 @@ class CatalogFileWriter:
             '%Y-%m-%dT%H:%M:%SZ'
         )
 
-        return data, fs, json_file_name
+        return data, fs, json_file_name, mapper
 
 
 class PandasCsvWriter(CatalogFileWriter):
@@ -327,6 +345,7 @@ class PandasCsvWriter(CatalogFileWriter):
         df: pd.DataFrame,
         name: str,
         *,
+        columns_with_iterables: list[str] | None = None,
         write_kwargs: dict,
         directory: str | None = None,
         catalog_type: str = 'file',
@@ -334,9 +353,9 @@ class PandasCsvWriter(CatalogFileWriter):
         json_dump_kwargs: dict | None = None,
         storage_options: dict[str, typing.Any] | None = None,
     ) -> None:
-        data, fs, json_file_name = cls._common(name, directory, storage_options, data)
-        csv_file_name = fs.unstrip_protocol(f'{cls.mapper.root}/{name}.csv')
-        _tmp_df = cls._prepare_dataframe(df)
+        data, fs, json_file_name, mapper = cls._common(name, directory, storage_options, data)
+        csv_file_name = fs.unstrip_protocol(f'{mapper.root}/{name}.csv')
+        _tmp_df = cls._prepare_dataframe(df, columns_with_iterables or [])
 
         csv_kwargs: dict[str, typing.Any] = {'index': False}
         csv_kwargs |= write_kwargs or {}
@@ -366,6 +385,7 @@ class PandasParquetWriter(CatalogFileWriter):
         df: pd.DataFrame,
         name: str,
         *,
+        columns_with_iterables: list[str] | None = None,
         directory: str | None = None,
         catalog_type: str = 'file',
         file_format: str = 'parquet',
@@ -373,13 +393,13 @@ class PandasParquetWriter(CatalogFileWriter):
         json_dump_kwargs: dict | None = None,
         storage_options: dict[str, typing.Any] | None = None,
     ) -> None:
-        data, fs, json_file_name = cls._common(name, directory, storage_options, data)
-        pq_file_name = fs.unstrip_protocol(f'{cls.mapper.root}/{name}.parquet')
+        data, fs, json_file_name, mapper = cls._common(name, directory, storage_options, data)
+        pq_file_name = fs.unstrip_protocol(f'{mapper.root}/{name}.parquet')
 
         write_kwargs |= {'index': False}
 
         data['catalog_file'] = str(pq_file_name)
-        _tmp_df = cls._prepare_dataframe(df)
+        _tmp_df = cls._prepare_dataframe(df, columns_with_iterables or [])
         with fs.open(pq_file_name, 'wb') as pq_outfile:
             _tmp_df.to_parquet(pq_outfile, **write_kwargs)
 
