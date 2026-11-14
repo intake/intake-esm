@@ -88,7 +88,7 @@ class esm_datastore(Catalog):
 
     def __init__(
         self,
-        obj: pydantic.FilePath | pydantic.AnyUrl | dict[str, typing.Any] | ESMCatalogModel,
+        obj: (pydantic.FilePath | pydantic.AnyUrl | dict[str, typing.Any] | ESMCatalogModel),
         *,
         progressbar: bool = True,
         sep: str = '.',
@@ -139,15 +139,13 @@ class esm_datastore(Catalog):
         self.progressbar = progressbar
         self.sep = sep
 
-        if threaded is None:
-            self.threaded = ast.literal_eval(os.getenv('ITK_ESM_THREADING', 'True'))
-        else:
-            self.threaded = threaded
+        self.threaded = threaded or ast.literal_eval(os.getenv('ITK_ESM_THREADING', 'True'))
 
-        if df_reader is None:
-            self.df_reader = os.getenv('ITK_ESM_DF_READER', 'polars')
-        else:
-            self.df_reader = df_reader
+        self.df_reader = df_reader or os.getenv('ITK_ESM_DF_READER', 'polars')
+        if self.df_reader not in ['polars', 'pandas', 'infer']:
+            raise ValueError(
+                f"Invalid value for `df_reader`: {self.df_reader}. Must be one of 'polars', 'pandas', or 'infer'."
+            )
 
         if isinstance(obj, ESMCatalogModel):
             self.esmcat = obj
@@ -263,7 +261,7 @@ class esm_datastore(Catalog):
         """
 
         try:
-            pl_df = self.esmcat._frames.polars  # type:ignore[union-attr]
+            pl_df = self.esmcat._frames.polars  # type: ignore[union-attr]
         except AttributeError:
             pl_df = pl.from_pandas(self.df)
 

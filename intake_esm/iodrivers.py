@@ -396,12 +396,12 @@ class PandasParquetWriter(CatalogFileWriter):
         data, fs, json_file_name, mapper = cls._common(name, directory, storage_options, data)
         pq_file_name = fs.unstrip_protocol(f'{mapper.root}/{name}.parquet')
 
-        write_kwargs |= {'index': False}
+        pq_kwargs = {'index': False} | (write_kwargs or {})
 
         data['catalog_file'] = str(pq_file_name)
         _tmp_df = cls._prepare_dataframe(df, columns_with_iterables or [])
         with fs.open(pq_file_name, 'wb') as pq_outfile:
-            _tmp_df.to_parquet(pq_outfile, **write_kwargs)
+            _tmp_df.to_parquet(pq_outfile, **pq_kwargs)
 
         with fs.open(json_file_name, 'w') as outfile:
             json_kwargs = {'indent': 2}
