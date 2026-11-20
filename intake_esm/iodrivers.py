@@ -14,7 +14,7 @@ import polars as pl
 import pydantic
 from pydantic import ConfigDict
 
-__filetypes__ = ['csv', 'csv.bz2', 'csv.gz', 'csv.zip', 'csv.xz', 'parquet']
+__filetypes__ = ['csv', 'csv.bz2', 'csv.gz', 'csv.zip', 'csv.xz', 'csv.zst', 'parquet']
 
 
 class FramesModel(pydantic.BaseModel):

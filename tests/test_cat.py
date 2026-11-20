@@ -7,7 +7,14 @@ import pydantic
 import pytest
 from pydantic_core import ValidationError
 
-from intake_esm.cat import Assets, DataFormat, ESMCatalogModel, FramesModel, QueryModel
+from intake_esm.cat import (
+    Assets,
+    DataFormat,
+    ESMCatalogModel,
+    FramesModel,
+    QueryModel,
+    _is_supported_filetype,
+)
 
 from .utils import (
     access_columns_with_tuples_cat,
@@ -355,3 +362,18 @@ def test_frames_preserve_arrow_catalogue(path, materialised):
     pd.testing.assert_frame_equal(frames.pandas, expected)
     assert all(isinstance(dtype, pd.ArrowDtype) for dtype in frames.pandas.dtypes)
     assert frames.pandas is frames.df
+
+
+@pytest.mark.parametrize(
+    'path, expected',
+    [
+        ('cat.csv', True),
+        ('cat.CSV.GZ', True),
+        ('cat.csv.zst', True),
+        ('cat.parquet', True),
+        ('cat.tsv', False),
+        ('cat.json', False),
+    ],
+)
+def test_is_supported_filetype(path, expected):
+    assert _is_supported_filetype(path) is expected
