@@ -139,7 +139,10 @@ class esm_datastore(Catalog):
         self.progressbar = progressbar
         self.sep = sep
 
-        self.threaded = threaded or ast.literal_eval(os.getenv('ITK_ESM_THREADING', 'True'))
+        if threaded is None:
+            self.threaded = ast.literal_eval(os.getenv('ITK_ESM_THREADING', 'True'))
+        else:
+            self.threaded = threaded
 
         self.df_reader = df_reader or os.getenv('ITK_ESM_DF_READER', 'polars')
         if self.df_reader not in ['polars', 'pandas', 'infer']:
