@@ -203,7 +203,7 @@ class PolarsParquetReader(CatalogFileReader):
     ):
         if read_kwargs.get('converters') is not None:
             # Polars read_parquet does not support converters, so we need to remove them from the read_kwargs
-            # And warn if anuything other than literal_eval is used as a converter, since that will not work with polars
+            # And warn if anything other than literal_eval is used as a converter, since that will not work with polars
             _mistaken_converters = [
                 k for k, v in read_kwargs.get('converters', {}).items() if v is not literal_eval
             ]

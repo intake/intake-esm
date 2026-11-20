@@ -382,7 +382,7 @@ class ESMCatalogModel(pydantic.BaseModel):
                 self._driver = PandasCsvReader(self.catalog_file, storage_options, **read_kwargs)
         else:
             raise ValueError(
-                f'df_reader must be one of "polars", "pandas", or " infer".  "Received df_reader={df_reader}'
+                f'df_reader must be one of "polars", "pandas", or "infer". Received df_reader={df_reader}'
             )
 
         return self._driver.frames

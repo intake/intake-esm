@@ -320,6 +320,26 @@ def test_parquet_filename_preserves_catalog_name(tmp_path):
     assert (tmp_path / 'physics.parquet').is_file()
 
 
+def test_parquet_serialize_write_kwargs(tmp_path):
+    """User write_kwargs win over the index=False default and are not mutated."""
+    import pyarrow.parquet as pq
+
+    cat = intake.open_esm_datastore(cdf_cat_sample_cmip5)
+    write_kwargs = {'index': True}
+    cat.serialize(
+        name='indexed',
+        directory=tmp_path,
+        catalog_type='file',
+        file_format='parquet',
+        write_kwargs=write_kwargs,
+    )
+    cat.serialize(name='default', directory=tmp_path, catalog_type='file', file_format='parquet')
+
+    assert write_kwargs == {'index': True}
+    assert '__index_level_0__' in pq.read_schema(tmp_path / 'indexed.parquet').names
+    assert '__index_level_0__' not in pq.read_schema(tmp_path / 'default.parquet').names
+
+
 @pytest.mark.parametrize('use_model', [False, True])
 def test_serialization_rejects_unknown_file_format(tmp_path, use_model):
     cat = intake.open_esm_datastore(cdf_cat_sample_cmip5)
@@ -1090,6 +1110,30 @@ def test_df_reader_csv(catalog, df_reader, _driver):
         assert cat.esmcat._driver.frames.pl_df is None
         cat.esmcat._driver.frames.polars
         assert cat.esmcat._driver.frames.pl_df is not None
+
+
+@pytest.mark.parametrize('env_reader, explicit_reader', [(None, 'Polars'), ('typo', None)])
+def test_invalid_df_reader(monkeypatch, env_reader, explicit_reader):
+    if env_reader is None:
+        monkeypatch.delenv('ITK_ESM_DF_READER', raising=False)
+    else:
+        monkeypatch.setenv('ITK_ESM_DF_READER', env_reader)
+    with pytest.raises(ValueError, match='Invalid value for `df_reader`'):
+        intake.open_esm_datastore(cdf_cat_sample_cmip5, df_reader=explicit_reader)
+
+
+def test_unsupported_catalog_file_type(tmp_path):
+    with open(cdf_cat_sample_cmip5) as f:
+        data = json.load(f)
+    csv_path = Path(cdf_cat_sample_cmip5).parent / data['catalog_file']
+    tsv_path = tmp_path / 'catalog.tsv'
+    tsv_path.write_bytes(csv_path.read_bytes())
+    data['catalog_file'] = str(tsv_path)
+    json_path = tmp_path / 'catalog.json'
+    json_path.write_text(json.dumps(data))
+
+    with pytest.raises(ValueError, match='is not supported'):
+        intake.open_esm_datastore(json_path)
 
 
 @pytest.mark.parametrize(
