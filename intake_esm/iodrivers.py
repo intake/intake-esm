@@ -149,15 +149,22 @@ class PolarsCsvReader(CatalogFileReader):
     def read(self) -> None:
         """Read a catalog file stored as a csv using polars"""
         converters = self.read_kwargs.pop('converters', {})  # Hack
+        # Polars can't run arbitrary converters, so we only handle literal_eval, which
+        # intake-esm uses to read iterable columns. Warn about the rest.
+        iterable_columns = [k for k, v in converters.items() if v is literal_eval]
+        if ignored := [k for k in converters if k not in iterable_columns]:
+            warnings.warn(
+                f'PolarsCsvReader does not support converters other than literal_eval. '
+                f'The following columns will not be converted: {ignored}. '
+                "Use df_reader='pandas' to apply them.",
+                UserWarning,
+                stacklevel=2,
+            )
         schema_overrides = self.read_kwargs.get('schema_overrides', {})
-        iterable_dtypes = {
-            k: v
-            for k, v in schema_overrides.items()
-            if k in converters and converters[k] is literal_eval
-        }
+        iterable_dtypes = {k: v for k, v in schema_overrides.items() if k in iterable_columns}
         if iterable_dtypes:
             self.read_kwargs['schema_overrides'] = {
-                k: v for k, v in schema_overrides.items() if k not in converters
+                k: v for k, v in schema_overrides.items() if k not in iterable_columns
             }
 
         lf = pl.scan_csv(
@@ -177,7 +184,7 @@ class PolarsCsvReader(CatalogFileReader):
                     "'", '"'
                 )  # This is to do with the JSON spec - single versus double quotes
                 .str.json_decode(dtype=pl.List(pl.Utf8))
-                for colname in converters.keys()
+                for colname in iterable_columns
             ]
         )
         if iterable_dtypes:

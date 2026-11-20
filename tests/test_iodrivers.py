@@ -221,6 +221,33 @@ def test_readers_columns_with_iterables(csv_reader, csv_fname):
         pl_testing.assert_frame_equal(pl_df, pl_df_roundtrip)
 
 
+def test_polars_csv_reader_ignores_non_literal_eval_converters():
+    fname = Path(here) / 'sample-catalogs' / 'multi-variable-catalog.csv'
+    reader = PolarsCsvReader(
+        fname,
+        storage_options={},
+        converters={'experiment': str.lower, 'variable': ast.literal_eval},
+    )
+    with pytest.warns(UserWarning, match=r"will not be converted: \['experiment'\]"):
+        pl_df = reader.frames.polars
+
+    assert pl_df.get_column('experiment')[0] == 'CTRL'  # str.lower not applied
+    assert pl_df.get_column('variable').dtype == pl.List(pl.Utf8)
+
+
+def test_pandas_csv_reader_applies_scalar_converters():
+    fname = Path(here) / 'sample-catalogs' / 'multi-variable-catalog.csv'
+    reader = PandasCsvReader(
+        fname,
+        storage_options={},
+        converters={'experiment': str.lower, 'variable': ast.literal_eval},
+    )
+    df = reader.frames.pandas
+
+    assert df['experiment'].iloc[0] == 'ctrl'  # applied, not turned into a tuple
+    assert isinstance(df['variable'].iloc[0], tuple)
+
+
 @pytest.mark.parametrize('writer', [PolarsParquetWriter, PolarsCsvWriter])
 def test_unimplemented_writers(writer):
     test_args = {
