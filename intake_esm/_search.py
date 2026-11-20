@@ -31,8 +31,16 @@ def is_pattern(value):
 
 
 def is_stringtype(series):
-    if series.dtype == 'object' and pd.api.types.infer_dtype(series, skipna=True) == 'string':
-        return True
+    # generic object: only the first non-null value is checked, to avoid scanning the
+    # whole column on every search. We support str, and sets/tuples/lists of str.
+    # Mixed-type columns are classified by their first non-null value.
+    if series.dtype == 'object':
+        if (non_null := series.dropna()).empty:
+            return False
+        first = non_null.iloc[0]
+        if isinstance(first, (set, tuple, list)):
+            first = next(iter(first), None)
+        return isinstance(first, str)
     # scalar
     if isinstance(series.dtype, pd.core.arrays.string_.StringDtype) or series.dtype in [
         'string',
@@ -45,9 +53,6 @@ def is_stringtype(series):
         'large_string',
     ]:
         return True
-    # generic object, a bit more complicated, we only support sets, tuples and lists
-    if series.dtype == 'object' and isinstance(series.iloc[0], (set, tuple, list)):
-        return isinstance(next(iter(series.iloc[0])), str)
     return False
 
 
