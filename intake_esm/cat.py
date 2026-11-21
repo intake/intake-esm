@@ -497,19 +497,12 @@ class ESMCatalogModel(pydantic.BaseModel):
                 'FramesModel not instantiated. This should never happen.'
             )  # pragma: no cover
 
+        columns_with_iterables = self.columns_with_iterables
         if self._frames.df is None:
             cols = list(self.lf.collect_schema().keys())
-            columns_with_iterables = {
-                col
-                for col, dtype in self._frames.lf.head(1)  # type: ignore[union-attr]
-                .collect()
-                .schema.items()
-                if dtype == pl.List
-            }
             use_pl = True
         else:
             use_pl = False
-            columns_with_iterables = self.columns_with_iterables
             cols = self.df.columns.tolist()
 
         _query = (
