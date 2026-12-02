@@ -3,7 +3,6 @@ import concurrent.futures
 import os
 import typing
 import warnings
-from copy import deepcopy
 
 import dask
 import packaging.version
@@ -267,6 +266,18 @@ class esm_datastore(Catalog):
 
     def __len__(self) -> int:
         return len(self.keys())
+
+    def _with_groupby_attrs(self, groupby_attrs: list[str]) -> typing.Self:
+        # Intake's copy protocol reconstructs the catalog from its original arguments.
+        # Keep the live selection and leave entries for the old grouping on the original.
+        catalog = object.__new__(type(self))
+        catalog.__dict__ = self.__dict__.copy()
+        catalog.esmcat = self.esmcat.model_copy()
+        catalog.esmcat.aggregation_control = self.esmcat.aggregation_control.model_copy(
+            update={'groupby_attrs': groupby_attrs}
+        )
+        catalog._entries = {}
+        return catalog
 
     def _get_entries(self) -> dict[str, ESMDataSource]:
         # Due to just-in-time entry creation, we may not have all entries loaded
@@ -754,8 +765,7 @@ class esm_datastore(Catalog):
         )
 
         if aggregate is not None and not aggregate and self.esmcat.aggregation_control:
-            self = deepcopy(self)
-            self.esmcat.aggregation_control.groupby_attrs = []
+            self = self._with_groupby_attrs([])
         if progressbar is not None:
             self.progressbar = progressbar
         if self.progressbar:
@@ -864,8 +874,7 @@ class esm_datastore(Catalog):
 
         # Change the groupby controls if neccessary, used to assemble the tree
         if levels is not None:
-            self = deepcopy(self)
-            self.esmcat.aggregation_control.groupby_attrs = levels
+            self = self._with_groupby_attrs(levels)
 
         # Set the separator to a / for datatree temporarily
         self.sep, old_sep = '/', self.sep
