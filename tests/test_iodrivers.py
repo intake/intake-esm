@@ -281,3 +281,8 @@ def test_CatalogFileReader_no_catalog_file(cls):
     """
     with pytest.raises(AssertionError, match='catalog_file must be set '):
         cls(catalog_file=None, storage_options={})
+
+
+def test_unique_uses_literal_column_names():
+    frame = pl.LazyFrame({'*': [1, 2, 3], '^abc$': ['a', 'b', 'a']})
+    assert FramesModel(lf=frame).unique().to_dict() == {'*': [1, 2, 3], '^abc$': ['a', 'b']}

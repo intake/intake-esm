@@ -88,6 +88,31 @@ class FramesModel(pydantic.BaseModel):
         colnames, dtypes = trunc_df.columns, trunc_df.dtypes
         return {colname for colname, dtype in zip(colnames, dtypes) if dtype == pl.List}
 
+    def unique(self) -> pd.Series:
+        """Stream one column at a time to avoid collecting the entire catalog."""
+        # Materialized frames may have been edited since the lazy scan was created.
+        if self.df is not None:
+            lazy = pl.from_pandas(self.df).lazy()
+        elif self.pl_df is not None:
+            lazy = self.pl_df.lazy()
+        else:
+            lazy = self.lazy
+
+        def values(index, dtype):
+            # Select by position so names like '*' aren't interpreted as selectors.
+            col = pl.nth(index)
+            if dtype == pl.List:
+                col = col.explode()
+            distinct = col.drop_nulls().unique(maintain_order=True)
+            return lazy.select(distinct).collect(engine='streaming').to_series().to_list()
+
+        return pd.Series(
+            {
+                name: values(i, dtype)
+                for i, (name, dtype) in enumerate(lazy.collect_schema().items())
+            }
+        )
+
     def nunique(self) -> pd.Series:
         """Return a series of the number of unique values for each column in the catalog."""
         return pd.Series(
