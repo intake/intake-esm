@@ -1,4 +1,6 @@
 import datetime as dt
+import json
+import math
 
 import pandas as pd
 import polars as pl
@@ -137,6 +139,52 @@ def test_esmcatmodel_unique_and_nunique(query, expected_unique_vals, expected_nu
     cat_sub = ESMCatalogModel.from_dict({'esmcat': sample_esmcat_data, 'df': df_sub})
     assert cat_sub.unique().to_dict() == expected_unique_vals
     assert cat_sub.nunique().to_dict() == expected_nunique_vals
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_unique_from_parquet_matches_pandas_without_materializing_it(tmp_path, empty):
+    data = pl.DataFrame(
+        {
+            'experiment': ['zeta', 'alpha', None, 'zeta', 'beta'],
+            'variable': [['tas', None], [], None, ['pr', 'tas'], ['pr', 'tos']],
+            'version': [2.0, float('nan'), None, float('nan'), 1.0],
+            'weights': [[2.0, None], [], [1.0, float('nan')], None, [float('nan'), 2.0]],
+            'path': ['tile-1', 'tile-2', 'tile-3', 'tile-4', 'tile-5'],
+        }
+    )
+    if empty:
+        data = data.head(0)
+    data.write_parquet(tmp_path / 'catalog.parquet')
+    manifest = tmp_path / 'catalog.json'
+    manifest.write_text(json.dumps({**sample_esmcat_data, 'catalog_file': 'catalog.parquet'}))
+
+    catalog = ESMCatalogModel.load(manifest)
+    ref = ESMCatalogModel.load(manifest)
+    _ = ref.df  # Freeze the original pandas-backed result as a control.
+    assert catalog._frames.df is None
+    unique = catalog.unique()
+    pd.testing.assert_series_equal(unique, ref.unique())
+    assert catalog._frames.df is None
+    assert catalog._frames.pl_df is None
+    if not empty:
+        assert unique['variable'] == ['tas', None, 'pr', 'tos']
+        assert [math.isnan(v) for v in unique['version']] == [False, True, True, False]
+        assert unique['weights'][:3] == [2.0, None, 1.0]
+        assert all(math.isnan(v) for v in unique['weights'][3:])
+
+        ref.df.loc[0, 'experiment'] = 'updated'
+        assert ref.unique()['experiment'] == ['updated', 'alpha', 'zeta', 'beta']
+
+
+def test_unique_uses_edits_to_materialized_polars_catalog(tmp_path):
+    data = pl.DataFrame({'path': ['tile-1', 'tile-2'], 'experiment': ['zeta', 'alpha']})
+    data.write_parquet(tmp_path / 'catalog.parquet')
+    manifest = tmp_path / 'catalog.json'
+    manifest.write_text(json.dumps({**sample_esmcat_data, 'catalog_file': 'catalog.parquet'}))
+
+    catalog = ESMCatalogModel.load(manifest)
+    catalog.pl_df[0, 'experiment'] = 'updated'
+    assert catalog.unique()['experiment'] == ['updated', 'alpha']
 
 
 @pytest.mark.parametrize(
