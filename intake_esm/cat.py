@@ -420,6 +420,13 @@ class ESMCatalogModel(pydantic.BaseModel):
         return dict(zip(public_keys, internal_keys))
 
     def _unique(self) -> dict:
+        frames = self._frames
+        # A materialized catalog can be edited through either of its public DataFrames.
+        if frames is not None and frames.df is None and frames.pl_df is None:
+            values = self._unique_from_polars()
+            if values is not None:
+                return values
+
         def _find_unique(series):
             values = series.dropna()
             if series.name in self.columns_with_iterables:
@@ -431,6 +438,34 @@ class ESMCatalogModel(pydantic.BaseModel):
             return {col: [] for col in self.df.columns}
         else:
             return data.apply(_find_unique, result_type='reduce').to_dict()
+
+    def _unique_from_polars(self) -> dict[str, list] | None:
+        """Collect distinct values without collecting the full catalog into pandas."""
+        lazy = self.lf
+        expressions = []
+        for name, dtype in lazy.collect_schema().items():
+            element_type = dtype.inner if isinstance(dtype, pl.List) else dtype
+            if not (
+                element_type in (pl.String, pl.Boolean, pl.Null)
+                or element_type.is_integer()
+                or element_type.is_float()
+            ):
+                # Other types keep the original Python objects from the pandas conversion.
+                return None
+            values = pl.col(name)
+            if isinstance(dtype, pl.List):
+                values = values.filter(values.list.len() > 0).explode()
+            else:
+                values = values.drop_nulls()
+            if element_type.is_float():
+                # Arrow distinguishes nulls from NaN and the legacy Python path keeps each NaN.
+                values = values.filter(
+                    values.is_nan().fill_null(False) | values.is_first_distinct()
+                )
+            else:
+                values = values.unique(maintain_order=True)
+            expressions.append(values.implode().alias(name))
+        return lazy.select(expressions).collect().row(0, named=True) if expressions else {}
 
     def unique(self) -> pd.Series:
         """Return a series of unique values for each column in the catalog."""
