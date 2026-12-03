@@ -13,7 +13,6 @@ import fsspec
 import pandas as pd
 import polars as pl
 import pydantic
-import tlz
 from pydantic import ConfigDict
 
 from ._search import search, search_apply_require_all_on
@@ -443,22 +442,9 @@ class ESMCatalogModel(pydantic.BaseModel):
 
         return dict(zip(public_keys, internal_keys))
 
-    def _unique(self) -> dict:
-        def _find_unique(series):
-            values = series.dropna()
-            if series.name in self.columns_with_iterables:
-                values = tlz.concat(values)
-            return list(tlz.unique(values))
-
-        data = self.df[self.df.columns]
-        if data.empty:
-            return {col: [] for col in self.df.columns}
-        else:
-            return data.apply(_find_unique, result_type='reduce').to_dict()
-
     def unique(self) -> pd.Series:
-        """Return a series of unique values for each column in the catalog."""
-        return pd.Series(self._unique())
+        """Return unique non-null values in first-seen order, flattening list columns."""
+        return self._frames.unique()  # type: ignore[union-attr]
 
     def nunique(self) -> pd.Series:
         """Return a series of the number of unique values for each column in the catalog."""

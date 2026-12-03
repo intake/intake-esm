@@ -1,8 +1,11 @@
 import ast
 import datetime as dt
+import json
+import math
 import tempfile
 
 import pandas as pd
+import polars as pl
 import pydantic
 import pytest
 from pydantic_core import ValidationError
@@ -147,6 +150,53 @@ def test_esmcatmodel_unique_and_nunique(query, expected_unique_vals, expected_nu
     cat_sub = ESMCatalogModel.from_dict({'esmcat': sample_esmcat_data, 'df': df_sub})
     assert cat_sub.unique().to_dict() == expected_unique_vals
     assert cat_sub.nunique().to_dict() == expected_nunique_vals
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_unique_streams_parquet_columns(tmp_path, empty):
+    day = dt.date(2024, 1, 1)
+    data = pl.DataFrame(
+        {
+            'path': ['b', 'a', 'b', None],
+            'variable': [['tas', None], [], None, ['pr', 'tas']],
+            'date': [day, None, day, day],
+            'version': [2.0, float('nan'), None, float('nan')],
+        }
+    )
+    if empty:
+        data = data.head(0)
+    data.write_parquet(tmp_path / 'catalog.parquet')
+    manifest = tmp_path / 'catalog.json'
+    manifest.write_text(json.dumps({**sample_esmcat_data, 'catalog_file': 'catalog.parquet'}))
+
+    catalog = ESMCatalogModel.load(manifest)
+    unique = catalog.unique()
+    assert catalog._frames.df is None
+    assert catalog._frames.pl_df is None
+    assert list(unique.index) == data.columns
+    if empty:
+        assert unique.to_dict() == {name: [] for name in data.columns}
+    else:
+        assert unique['path'] == ['b', 'a']
+        assert unique['variable'] == ['tas', 'pr']
+        assert unique['date'] == [day]
+        assert len(unique['version']) == 2
+        assert unique['version'][0] == 2.0
+        assert math.isnan(unique['version'][1])
+
+
+def test_unique_uses_edits_to_materialized_catalog(tmp_path):
+    data = pl.DataFrame({'path': ['tile-1', 'tile-2'], 'experiment': ['zeta', 'alpha']})
+    data.write_parquet(tmp_path / 'catalog.parquet')
+    manifest = tmp_path / 'catalog.json'
+    manifest.write_text(json.dumps({**sample_esmcat_data, 'catalog_file': 'catalog.parquet'}))
+
+    catalog = ESMCatalogModel.load(manifest)
+    catalog.pl_df[0, 'experiment'] = 'updated'
+    assert catalog.unique()['experiment'] == ['updated', 'alpha']
+    assert catalog._frames.df is None
+    catalog.df.loc[0, 'experiment'] = 'edited'
+    assert catalog.unique()['experiment'] == ['edited', 'alpha']
 
 
 def test_save_esmcat_invalidformat():
