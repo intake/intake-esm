@@ -117,6 +117,7 @@ class ESMCatalogModel(pydantic.BaseModel):
     catalog_file: pydantic.StrictStr | None = None
     description: pydantic.StrictStr | None = None
     title: pydantic.StrictStr | None = None
+    message: pydantic.StrictStr | None = None
     last_updated: datetime.datetime | datetime.date | None = None
     _df: pd.DataFrame | None = pydantic.PrivateAttr()
     _frames: FramesModel | None = pydantic.PrivateAttr()
@@ -231,6 +232,8 @@ class ESMCatalogModel(pydantic.BaseModel):
         json_file_name = fs.unstrip_protocol(f'{mapper.root}/{name}.json')
 
         data = self.model_dump().copy()
+        if self.message is None:
+            data.pop('message')
         for key in {'catalog_dict', 'catalog_file'}:
             data.pop(key, None)
         data['id'] = name

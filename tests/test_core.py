@@ -94,6 +94,33 @@ def test_catalog_init(capsys, obj, sep, read_kwargs, columns_with_iterables):
     assert 'catalog with' in captured.out
 
 
+def test_catalog_message_in_html(tmp_path):
+    with open(catalog_dict_records) as f:
+        metadata = json.load(f)
+    metadata['message'] = 'Use <new> catalog for A & B.'
+    path = tmp_path / 'old.json'
+    path.write_text(json.dumps(metadata))
+
+    cat = intake.open_esm_datastore(path)
+    rendered = cat._repr_html_()
+    assert 'Use &lt;new&gt; catalog for A &amp; B.' in rendered
+    assert rendered.index('Catalog notice:') < rendered.index('<table')
+    assert metadata['message'] not in rendered
+
+    cat.serialize(name='copy', directory=tmp_path)
+    assert json.loads((tmp_path / 'copy.json').read_text())['message'] == metadata['message']
+
+
+def test_catalog_without_message(tmp_path):
+    cat = intake.open_esm_datastore(catalog_dict_records)
+    rendered = cat._repr_html_()
+    assert 'Catalog notice:' not in rendered
+    assert '<table' in rendered
+
+    cat.serialize(name='copy', directory=tmp_path)
+    assert 'message' not in json.loads((tmp_path / 'copy.json').read_text())
+
+
 @pytest.mark.parametrize(
     'obj, sep, read_kwargs, read_csv_kwargs',
     [
