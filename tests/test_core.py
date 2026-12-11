@@ -754,6 +754,49 @@ def test_to_dataset_dict_aggfalse(path, query):
     assert len(dsets.keys()) == nds
 
 
+def test_to_dataset_dict_aggfalse_preserves_replaced_dataframe():
+    cat = intake.open_esm_datastore(cdf_cat_sample_cmip6)
+    subset = cat.search(variable_id='tasmax', table_id='Amon')
+    assert len(subset.df) > 1
+    subset.esmcat._df = subset.df.iloc[:1].copy()
+    selected_path = subset.df['path'].iloc[0]
+    original_keys = subset.keys()
+
+    datasets = subset.to_dataset_dict(
+        aggregate=False,
+        progressbar=False,
+        threaded=False,
+        xarray_open_kwargs={'engine': 'h5netcdf'},
+    )
+    try:
+        assert [ds.attrs['intake_esm_attrs:path'] for ds in datasets.values()] == [selected_path]
+        assert subset.keys() == original_keys
+    finally:
+        for ds in datasets.values():
+            ds.close()
+
+
+def test_to_datatree_levels_preserves_replaced_dataframe():
+    cat = intake.open_esm_datastore(cdf_cat_sample_cmip6)
+    subset = cat.search(variable_id='tasmax', table_id='Amon')
+    assert len(subset.df['source_id'].unique()) > 1
+    subset.esmcat._df = subset.df.iloc[:1].copy()
+    selected_source = subset.df['source_id'].iloc[0]
+    original_keys = subset.keys()
+
+    tree = subset.to_datatree(
+        levels=['source_id'],
+        progressbar=False,
+        threaded=False,
+        xarray_open_kwargs={'engine': 'h5netcdf'},
+    )
+    try:
+        assert list(tree.children) == [selected_source]
+        assert subset.keys() == original_keys
+    finally:
+        tree.close()
+
+
 @pytest.mark.parametrize(
     'path, query',
     [
