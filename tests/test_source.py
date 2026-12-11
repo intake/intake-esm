@@ -7,6 +7,7 @@ from unittest import mock
 import dask
 import intake
 import numpy as np
+import pandas as pd
 import pytest
 import xarray
 from dask.delayed import DelayedLeaf
@@ -19,6 +20,7 @@ from intake_esm.source import (
     _expand_dims,
     _get_open_func,
     _get_xarray_open_kwargs,
+    _harmonize_coord_precision,
     _open_dataset,
     _update_attrs,
 )
@@ -350,3 +352,168 @@ def test_numeric_and_cftime_keep_auto_chunks():
             xarray.testing.assert_equal(actual.compute(), expected)
         assert actual.tasmax.chunks is not None
     assert kwargs['chunks'] == 'auto'
+
+
+def _make_mixed_precision_catalog(tmp_path, yh_first, yh_second, xh_first, xh_second):
+    ds1 = xarray.Dataset(
+        {
+            'wfo': (
+                ('time', 'yh', 'xh'),
+                np.ones((2, len(yh_first), len(xh_first)), dtype='float32'),
+            ),
+            'time_bnds': (('time', 'nv'), np.array([[0.0, 1.0], [1.0, 2.0]])),
+        },
+        coords={
+            'time': pd.date_range('2000-01-01', periods=2, freq='MS'),
+            'yh': ('yh', yh_first, {'units': 'degrees_north'}),
+            'xh': ('xh', xh_first, {'units': 'degrees_east'}),
+            'nv': np.array([1.0, 2.0], dtype='float64'),
+        },
+    )
+    ds2 = xarray.Dataset(
+        {
+            'wfo': (
+                ('time', 'yh', 'xh'),
+                np.full((2, len(yh_second), len(xh_second)), 2.0, dtype='float32'),
+            ),
+            'time_bnds': (('time', 'nv'), np.array([[2.0, 3.0], [3.0, 4.0]])),
+        },
+        coords={
+            'time': pd.date_range('2000-03-01', periods=2, freq='MS'),
+            'yh': ('yh', yh_second, {'units': 'degrees_north'}),
+            'xh': ('xh', xh_second, {'units': 'degrees_east'}),
+            'nv': np.array([1.0, 2.0], dtype='float32'),
+        },
+    )
+    p1 = tmp_path / 'part1.nc'
+    p2 = tmp_path / 'part2.nc'
+    ds1.to_netcdf(p1)
+    ds2.to_netcdf(p2)
+
+    df = pd.DataFrame(
+        [
+            {
+                'path': str(p1),
+                'variable': 'wfo',
+                'experiment': 'exp1',
+                'time_range': '200001-200002',
+            },
+            {
+                'path': str(p2),
+                'variable': 'wfo',
+                'experiment': 'exp1',
+                'time_range': '200003-200004',
+            },
+        ]
+    )
+    esmcat = {
+        'esmcat_version': '0.0.1',
+        'attributes': [
+            {'column_name': 'experiment'},
+            {'column_name': 'variable'},
+            {'column_name': 'time_range'},
+        ],
+        'assets': {'column_name': 'path', 'format': 'netcdf'},
+        'aggregation_control': {
+            'variable_column_name': 'variable',
+            'groupby_attrs': ['experiment'],
+            'aggregations': [{'type': 'join_existing', 'attribute_name': 'time_range'}],
+        },
+    }
+    return intake.open_esm_datastore({'esmcat': esmcat, 'df': df}, threaded=False)
+
+
+@pytest.mark.parametrize(
+    'start_lat,first_dtype,second_dtype',
+    [
+        pytest.param(-80.94, 'float64', 'float32', id='f64-to-f32-nonexact-first'),
+        pytest.param(-80.94, 'float32', 'float64', id='f32-to-f64-nonexact-first'),
+        pytest.param(-80.0, 'float64', 'float32', id='f64-to-f32-exact-first'),
+    ],
+)
+def test_combine_mixed_coord_precision(tmp_path, start_lat, first_dtype, second_dtype):
+    yh64 = np.linspace(start_lat, 89.95, 11, dtype='float64')
+    xh64 = np.linspace(-279.9, 79.88, 7, dtype='float64')
+
+    cat = _make_mixed_precision_catalog(
+        tmp_path,
+        yh64.astype(first_dtype),
+        yh64.astype(second_dtype),
+        xh64.astype(first_dtype),
+        xh64.astype(second_dtype),
+    )
+    ds = cat.to_dask(progressbar=False, xarray_open_kwargs={'engine': 'h5netcdf'})
+    try:
+        assert ds.sizes['time'] == 4
+        assert ds.sizes['yh'] == 11
+        assert ds.sizes['xh'] == 7
+        assert ds.yh.dtype == np.float64
+        assert ds.xh.dtype == np.float64
+        assert ds.yh.attrs == {'units': 'degrees_north'}
+        assert ds.wfo.chunks is not None
+        np.testing.assert_array_equal(ds.yh.values, yh64)
+        np.testing.assert_array_equal(ds.xh.values, xh64)
+        data = ds.wfo.values
+        assert not np.isnan(data).any()
+        np.testing.assert_array_equal(data[:2], 1.0)
+        np.testing.assert_array_equal(data[2:], 2.0)
+    finally:
+        ds.close()
+
+
+def test_combine_mixed_coord_precision_rejects_shifted_grid(tmp_path):
+    yh64 = np.linspace(-80.94, 89.95, 11, dtype='float64')
+    xh64 = np.linspace(-279.9, 79.88, 7, dtype='float64')
+
+    cat = _make_mixed_precision_catalog(
+        tmp_path,
+        yh64,
+        (yh64 + 0.01).astype('float32'),
+        xh64,
+        xh64.astype('float32'),
+    )
+    with pytest.raises(ESMDataSourceError) as exc:
+        cat.to_dask(progressbar=False, xarray_open_kwargs={'engine': 'h5netcdf'})
+    assert isinstance(exc.value.__cause__, ValueError)
+
+
+def test_harmonize_coord_precision_preserves_concat_dim():
+    yh64 = np.linspace(-80.94, 89.95, 11, dtype='float64')
+    ds1 = xarray.Dataset(
+        {'wfo': (('time', 'yh'), np.ones((2, 11)))},
+        coords={'time': np.array([0.0, 1.0], dtype='float64'), 'yh': yh64},
+    )
+    ds2 = xarray.Dataset(
+        {'wfo': (('time', 'yh'), np.full((2, 11), 2.0))},
+        coords={'time': np.array([2.0, 3.0], dtype='float32'), 'yh': yh64.astype('float32')},
+    )
+    harmonized = _harmonize_coord_precision([ds1, ds2])
+    assert harmonized[1].yh.dtype == np.float64
+    assert harmonized[1].time.dtype == np.float32
+    combined = xarray.combine_by_coords(harmonized, combine_attrs='drop_conflicts')
+    assert combined.sizes == {'time': 4, 'yh': 11}
+    np.testing.assert_array_equal(combined.yh.values, yh64)
+    np.testing.assert_array_equal(combined.time.values, [0.0, 1.0, 2.0, 3.0])
+
+
+def test_harmonize_coord_precision_skips_ambiguous_refs():
+    yh_a = np.linspace(-80.94, 89.95, 11, dtype='float64')
+    yh_b = yh_a + 1e-12  # Distinct in float64, identical when rounded to float32
+    ds_a = xarray.Dataset({'v': (('t', 'yh'), np.ones((1, 11)))}, coords={'t': [0], 'yh': yh_a})
+    ds_b = xarray.Dataset({'v': (('t', 'yh'), np.ones((1, 11)))}, coords={'t': [1], 'yh': yh_b})
+    ds_c = xarray.Dataset(
+        {'v': (('t', 'yh'), np.ones((1, 11)))},
+        coords={'t': [2], 'yh': yh_a.astype('float32')},
+    )
+    harmonized = _harmonize_coord_precision([ds_a, ds_b, ds_c])
+    assert harmonized[2].yh.dtype == np.float32
+
+
+def test_harmonize_coord_precision_skips_same_dtype():
+    yh_a = np.linspace(-80.94, 89.95, 11, dtype='float64')
+    yh_b = yh_a + 1e-6
+    ds_a = xarray.Dataset({'v': (('t', 'yh'), np.ones((1, 11)))}, coords={'t': [0], 'yh': yh_a})
+    ds_b = xarray.Dataset({'v': (('t', 'yh'), np.ones((1, 11)))}, coords={'t': [1], 'yh': yh_b})
+    harmonized = _harmonize_coord_precision([ds_a, ds_b])
+    np.testing.assert_array_equal(harmonized[0].yh.values, yh_a)
+    np.testing.assert_array_equal(harmonized[1].yh.values, yh_b)
