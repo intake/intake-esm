@@ -3,6 +3,7 @@ import warnings
 
 import dask
 import fsspec
+import numpy as np
 import packaging.version
 import pandas as pd
 import pydantic
@@ -193,6 +194,97 @@ def _expand_dims(expand_dims, ds):
     return ds
 
 
+def _match_precision_reference(vals: np.ndarray, refs: list[np.ndarray]) -> np.ndarray | None:
+    """Return the unique higher-precision array equal to ``vals`` when cast to ``vals.dtype``."""
+    matched: np.ndarray | None = None
+    for ref in refs:
+        if ref.shape != vals.shape:
+            continue
+        with np.errstate(over='ignore', under='ignore'):
+            cast_ref = ref.astype(vals.dtype)
+        if np.array_equal(np.isfinite(ref), np.isfinite(cast_ref)) and np.array_equal(
+            vals, cast_ref, equal_nan=True
+        ):
+            if matched is not None:
+                return None
+            matched = ref
+    return matched
+
+
+def _find_dim_precision_replacements(
+    indexed: list[tuple[int, xr.Dataset]], dim: str
+) -> dict[int, np.ndarray]:
+    """Find higher-precision coordinate arrays for datasets with lower-precision copies of ``dim``."""
+    dtypes = {ds.coords[dim].dtype for _, ds in indexed}
+    if not all(isinstance(dt, np.dtype) and np.issubdtype(dt, np.floating) for dt in dtypes):
+        return {}
+    native_dtypes = {dt.newbyteorder('=') for dt in dtypes}
+    if len(native_dtypes) < 2:
+        return {}
+    max_dtype = np.result_type(*native_dtypes)
+    if max_dtype not in native_dtypes:
+        return {}
+
+    refs: list[np.ndarray] = []
+    for _, ds in indexed:
+        if ds.coords[dim].dtype.newbyteorder('=') == max_dtype:
+            vals = np.asarray(ds.coords[dim].values, dtype=max_dtype)
+            if not any(
+                vals.shape == ref.shape and np.array_equal(vals, ref, equal_nan=True)
+                for ref in refs
+            ):
+                refs.append(vals)
+
+    dim_replacements: dict[int, np.ndarray] = {}
+    for idx, ds in indexed:
+        coord = ds.coords[dim]
+        native_dtype = coord.dtype.newbyteorder('=')
+        if native_dtype == max_dtype:
+            continue
+        ref_vals = _match_precision_reference(np.asarray(coord.values, dtype=native_dtype), refs)
+        if ref_vals is None:
+            return {}
+        dim_replacements[idx] = ref_vals
+
+    return dim_replacements
+
+
+def _harmonize_coord_precision(datasets: typing.Sequence[xr.Dataset]) -> list[xr.Dataset]:
+    """Promote lower-precision floating-point dimension coordinates to matching higher-precision values.
+
+    When multi-file datasets change a floating-point dimension coordinate's precision across files
+    (e.g. ``float64`` to ``float32``), ``xarray.combine_by_coords`` treats the rounded values as
+    distinct coordinates—either failing with a non-monotonic index error or duplicating points via
+    an outer join. This aligns only dimension coordinates whose values are bit-for-bit equal when
+    cast to the lower precision, leaving genuine grid differences and concatenation dimensions
+    untouched.
+    """
+    dim_coords = list(dict.fromkeys(dim for ds in datasets for dim in ds.indexes))
+    replacements: list[dict[str, np.ndarray]] = [{} for _ in datasets]
+
+    for dim in dim_coords:
+        indexed = [
+            (idx, ds)
+            for idx, ds in enumerate(datasets)
+            if dim in ds.indexes and ds.coords[dim].dims == (dim,)
+        ]
+        if len(indexed) < 2:
+            continue
+        for idx, ref_vals in _find_dim_precision_replacements(indexed, dim).items():
+            replacements[idx][dim] = ref_vals
+
+    result: list[xr.Dataset] = []
+    for ds, ds_repl in zip(datasets, replacements, strict=True):
+        if ds_repl:
+            new_coords = {
+                dim: xr.Variable(ds.coords[dim].dims, ref_vals, attrs=ds.coords[dim].attrs)
+                for dim, ref_vals in ds_repl.items()
+            }
+            ds = ds.assign_coords(new_coords)
+        result.append(ds)
+    return result
+
+
 class ESMDataSource(DataSource):
     version = '1.0'
     container = 'xarray'
@@ -339,6 +431,7 @@ class ESMDataSource(DataSource):
                     ds.set_coords(set(ds.variables) - set(ds.attrs[OPTIONS['vars_key']]))
                     for ds in datasets
                 ]
+                datasets = _harmonize_coord_precision(datasets)
                 try:
                     self._ds = xr.combine_by_coords(
                         datasets, **self.xarray_combine_by_coords_kwargs
