@@ -4,6 +4,7 @@ import os
 import typing
 import warnings
 from copy import deepcopy
+from html import escape
 
 import dask
 import packaging.version
@@ -364,7 +365,13 @@ class esm_datastore(Catalog):
         """
         uniques = pd.DataFrame(self.nunique(), columns=['unique'])
         text = uniques._repr_html_()
-        return f'<p><strong>{self.esmcat.id or ""} catalog with {len(self)} dataset(s) from {len(self.df)} asset(s)</strong>:</p> {text}'
+        notice = ''
+        if self.esmcat.message:
+            notice = (
+                '<p style="border-left: 4px solid #b33; padding-left: 0.75em">'
+                f'<strong>Catalog notice:</strong> {escape(self.esmcat.message)}</p>'
+            )
+        return f'{notice}<p><strong>{self.esmcat.id or ""} catalog with {len(self)} dataset(s) from {len(self.df)} asset(s)</strong>:</p> {text}'
 
     def _ipython_display_(self):
         """
