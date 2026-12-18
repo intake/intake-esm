@@ -9,6 +9,7 @@ from pandas.testing import assert_frame_equal
 import intake_esm._search
 from intake_esm._search import (
     is_pattern,
+    is_stringtype,
     pl_search,
     search,
     search_apply_require_all_on,
@@ -138,6 +139,24 @@ params = [
     ({'A': None}, None, [{'A': np.nan, 'B': np.nan, 'C': 'exp', 'D': 'UA'}]),
     ({'A': np.nan}, None, [{'A': np.nan, 'B': np.nan, 'C': 'exp', 'D': 'UA'}]),
 ]
+
+
+@pytest.mark.parametrize(
+    'series, expected',
+    [
+        (pd.Series([], dtype=object), False),  # used to raise IndexError
+        (pd.Series([None, 'a'], dtype=object), True),  # leading nulls are skipped
+        (pd.Series([(), ('a',)], dtype=object), False),  # used to raise StopIteration
+    ],
+)
+def test_is_stringtype(series, expected):
+    assert is_stringtype(series) is expected
+
+
+def test_search_all_null_object_column():
+    df = pd.DataFrame({'A': pd.Series([None, None], dtype=object)})
+    results = search(df=df, query={'A': ['a.*']}, columns_with_iterables=set())
+    assert results.empty
 
 
 @pytest.mark.parametrize('query, require_all_on, expected', params)

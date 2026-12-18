@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import builtins
 import datetime
 import json
 import os
 import typing
+import warnings
 from abc import ABC, abstractmethod
+from ast import literal_eval
 
 import fsspec
 import pandas as pd
@@ -13,7 +14,7 @@ import polars as pl
 import pydantic
 from pydantic import ConfigDict
 
-__filetypes__ = ['csv', 'csv.bz2', 'csv.gz', 'csv.zip', 'csv.xz', 'parquet']
+__filetypes__ = ['csv', 'csv.bz2', 'csv.gz', 'csv.zip', 'csv.xz', 'csv.zst', 'parquet']
 
 
 class FramesModel(pydantic.BaseModel):
@@ -91,9 +92,11 @@ class FramesModel(pydantic.BaseModel):
         """Return a series of the number of unique values for each column in the catalog."""
         return pd.Series(
             {
-                colname: self.polars.get_column(colname).explode().n_unique()
-                if self.polars.schema[colname] == pl.List
-                else self.polars.get_column(colname).n_unique()
+                colname: (
+                    self.polars.get_column(colname).explode().n_unique()
+                    if self.polars.schema[colname] == pl.List
+                    else self.polars.get_column(colname).n_unique()
+                )
                 for colname in self.polars.columns
             }
         )
@@ -115,18 +118,10 @@ class CatalogFileReader(ABC):
         if self.catalog_file is None:
             raise AssertionError('catalog_file must be set to a valid file path or URL')
 
-        self._dtype_map: dict[str, str] = {}
         self._frames: FramesModel | None = None
 
     @abstractmethod
     def read(self) -> None: ...
-
-    @property
-    def dtype_map(self) -> dict[str, str]:
-        """Return a map of column names to their dtypes for columns with iterables."""
-        if self._frames is None:
-            self.read()
-        return self._dtype_map
 
     @property
     def frames(self) -> FramesModel:
@@ -150,11 +145,22 @@ class PolarsCsvReader(CatalogFileReader):
     def read(self) -> None:
         """Read a catalog file stored as a csv using polars"""
         converters = self.read_kwargs.pop('converters', {})  # Hack
+        # Polars can't run arbitrary converters, so we only handle literal_eval, which
+        # intake-esm uses to read iterable columns. Warn about the rest.
+        iterable_columns = [k for k, v in converters.items() if v is literal_eval]
+        if ignored := [k for k in converters if k not in iterable_columns]:
+            warnings.warn(
+                f'PolarsCsvReader does not support converters other than literal_eval. '
+                f'The following columns will not be converted: {ignored}. '
+                "Use df_reader='pandas' to apply them.",
+                UserWarning,
+                stacklevel=2,
+            )
         schema_overrides = self.read_kwargs.get('schema_overrides', {})
-        iterable_dtypes = {k: v for k, v in schema_overrides.items() if k in converters}
+        iterable_dtypes = {k: v for k, v in schema_overrides.items() if k in iterable_columns}
         if iterable_dtypes:
             self.read_kwargs['schema_overrides'] = {
-                k: v for k, v in schema_overrides.items() if k not in converters
+                k: v for k, v in schema_overrides.items() if k not in iterable_columns
             }
 
         lf = pl.scan_csv(
@@ -163,25 +169,6 @@ class PolarsCsvReader(CatalogFileReader):
             infer_schema=False,
             **self.read_kwargs,
         )
-
-        if dtype_map := (
-            lf.head(1)
-            .select([colname for colname in converters.keys()])
-            .with_columns(
-                [
-                    pl.col(colname)
-                    .str.head(1)
-                    .str.replace_many(
-                        ['[', '(', '{'],
-                        ['list', 'tuple', 'set'],
-                    )
-                    for colname in converters.keys()
-                ]
-            )
-            .collect()
-            .to_dicts()
-        ):  # Returns an empty list if no rows - hence walrus
-            self._dtype_map = dtype_map[0]
 
         lf = lf.with_columns(
             [
@@ -193,7 +180,7 @@ class PolarsCsvReader(CatalogFileReader):
                     "'", '"'
                 )  # This is to do with the JSON spec - single versus double quotes
                 .str.json_decode(dtype=pl.List(pl.Utf8))
-                for colname in converters.keys()
+                for colname in iterable_columns
             ]
         )
         if iterable_dtypes:
@@ -211,9 +198,19 @@ class PolarsParquetReader(CatalogFileReader):
         **read_kwargs,
     ):
         if read_kwargs.get('converters') is not None:
-            # Pop them out - they're being used to read iterable columns, but parquet
-            # supports that out of the box.
-            read_kwargs.pop('converters')
+            # Polars read_parquet does not support converters, so we need to remove them from the read_kwargs
+            # And warn if anything other than literal_eval is used as a converter, since that will not work with polars
+            _mistaken_converters = [
+                k for k, v in read_kwargs.get('converters', {}).items() if v is not literal_eval
+            ]
+            if _mistaken_converters:
+                warnings.warn(
+                    f'PolarsParquetReader does not support converters other than literal_eval. '
+                    f'The following columns will not be converted: {_mistaken_converters}',
+                    UserWarning,
+                    stacklevel=2,
+                )
+            read_kwargs.pop('converters', None)
         super().__init__(catalog_file, storage_options, **read_kwargs)
 
     def read(self) -> None:
@@ -224,7 +221,6 @@ class PolarsParquetReader(CatalogFileReader):
             **self.read_kwargs,
         )
         self._frames = FramesModel(lf=lf)
-        self._dtype_map = {}
 
 
 class PandasCsvReader(CatalogFileReader):
@@ -246,17 +242,9 @@ class PandasCsvReader(CatalogFileReader):
             storage_options=self.storage_options,
             **self.read_kwargs,
         )
-        self._dtype_map = {
-            colname: df.head(1)[colname]
-            .astype(str)
-            .str[0]
-            .map(
-                {'[': 'list', '{': 'set', '(': 'tuple'},
-            )
-            .iloc[0]
-            for colname in self.read_kwargs.get('converters', {}).keys()
-        }
-        df[list(self._dtype_map.keys())] = df[list(self._dtype_map.keys())].map(tuple)
+        if iterable_coldict := self.read_kwargs.get('converters', {}):
+            iterable_columns = [k for k, v in iterable_coldict.items() if v is literal_eval]
+            df[iterable_columns] = df[iterable_columns].map(tuple)
         self._frames = FramesModel(df=df)
 
 
@@ -281,16 +269,14 @@ class CatalogFileWriter:
     data embedded in the json file.
     """
 
-    mapper: fsspec.FSMap = None
-
     @classmethod
     def write(
         cls,
         data: dict,
         df: pd.DataFrame,
-        dtype_map: dict[str, str],
         name: str,
         *,
+        columns_with_iterables: list[str] | None = None,
         write_kwargs: dict,
         directory: str | None = None,
         catalog_type: str = 'dict',
@@ -298,9 +284,8 @@ class CatalogFileWriter:
         json_dump_kwargs: dict | None = None,
         storage_options: dict[str, typing.Any] | None = None,
     ) -> None:
-        data, fs, json_file_name = cls._common(name, directory, storage_options, data)
-
-        _tmp_df = cls._prepare_dataframe(df, dtype_map)
+        data, fs, json_file_name, mapper = cls._common(name, directory, storage_options, data)
+        _tmp_df = cls._prepare_dataframe(df, columns_with_iterables or [])
 
         data['catalog_dict'] = _tmp_df.to_dict(orient='records')
 
@@ -312,22 +297,22 @@ class CatalogFileWriter:
         print(f'Successfully wrote ESM catalog json file to: {json_file_name}')
 
     @staticmethod
-    def _prepare_dataframe(df: pd.DataFrame, dtype_map: dict[str, str]) -> pd.DataFrame:
-        """Restore iterable containers for serialization, defaulting to lists."""
+    def _prepare_dataframe(df: pd.DataFrame, columns_with_iterables: list[str]) -> pd.DataFrame:
+        """Iterable columns are held as tuples (or arrays) internally, but are always
+        written out as lists, regardless of the bracket style in the original catalog file.
+        """
         result = df.copy(deep=True)
-        for colname in FramesModel(df=df).columns_with_iterables:
-            dtype = dtype_map.get(colname, 'list')
-            result[colname] = result[colname].astype(object).apply(getattr(builtins, dtype))
+        for colname in columns_with_iterables:
+            result[colname] = result[colname].astype(object).apply(list)
         return result
 
-    @classmethod
+    @staticmethod
     def _common(
-        cls,
         name: str,
         directory: str | None,
         storage_options: dict[str, typing.Any] | None,
         data: dict,
-    ) -> tuple[dict, typing.Any, str]:
+    ) -> tuple[dict, typing.Any, str, fsspec.FSMap]:
         """
         Common functionality for writing catalog files.
         """
@@ -338,9 +323,9 @@ class CatalogFileWriter:
 
         # Configure the fsspec mapper and associated filenames
         storage_options = storage_options if storage_options is not None else {}
-        cls.mapper = fsspec.get_mapper(f'{directory}', **storage_options)
-        fs = cls.mapper.fs
-        json_file_name = fs.unstrip_protocol(f'{cls.mapper.root}/{name}.json')
+        mapper = fsspec.get_mapper(f'{directory}', **storage_options)
+        fs = mapper.fs
+        json_file_name = fs.unstrip_protocol(f'{mapper.root}/{name}.json')
 
         for key in {'catalog_dict', 'catalog_file'}:
             data.pop(key, None)
@@ -350,7 +335,7 @@ class CatalogFileWriter:
             '%Y-%m-%dT%H:%M:%SZ'
         )
 
-        return data, fs, json_file_name
+        return data, fs, json_file_name, mapper
 
 
 class PandasCsvWriter(CatalogFileWriter):
@@ -361,9 +346,9 @@ class PandasCsvWriter(CatalogFileWriter):
         cls,
         data: dict,
         df: pd.DataFrame,
-        dtype_map: dict[str, str],
         name: str,
         *,
+        columns_with_iterables: list[str] | None = None,
         write_kwargs: dict,
         directory: str | None = None,
         catalog_type: str = 'file',
@@ -371,10 +356,9 @@ class PandasCsvWriter(CatalogFileWriter):
         json_dump_kwargs: dict | None = None,
         storage_options: dict[str, typing.Any] | None = None,
     ) -> None:
-        data, fs, json_file_name = cls._common(name, directory, storage_options, data)
-        csv_file_name = fs.unstrip_protocol(f'{cls.mapper.root}/{name}.csv')
-
-        _tmp_df = cls._prepare_dataframe(df, dtype_map)
+        data, fs, json_file_name, mapper = cls._common(name, directory, storage_options, data)
+        csv_file_name = fs.unstrip_protocol(f'{mapper.root}/{name}.csv')
+        _tmp_df = cls._prepare_dataframe(df, columns_with_iterables or [])
 
         csv_kwargs: dict[str, typing.Any] = {'index': False}
         csv_kwargs |= write_kwargs or {}
@@ -402,9 +386,9 @@ class PandasParquetWriter(CatalogFileWriter):
         cls,
         data: dict,
         df: pd.DataFrame,
-        dtype_map: dict[str, str],
         name: str,
         *,
+        columns_with_iterables: list[str] | None = None,
         directory: str | None = None,
         catalog_type: str = 'file',
         file_format: str = 'parquet',
@@ -412,14 +396,15 @@ class PandasParquetWriter(CatalogFileWriter):
         json_dump_kwargs: dict | None = None,
         storage_options: dict[str, typing.Any] | None = None,
     ) -> None:
-        data, fs, json_file_name = cls._common(name, directory, storage_options, data)
-        pq_file_name = fs.unstrip_protocol(f'{cls.mapper.root}/{name}.parquet')
+        data, fs, json_file_name, mapper = cls._common(name, directory, storage_options, data)
+        pq_file_name = fs.unstrip_protocol(f'{mapper.root}/{name}.parquet')
 
-        write_kwargs |= {'index': False}
+        pq_kwargs = {'index': False} | (write_kwargs or {})
 
         data['catalog_file'] = str(pq_file_name)
+        _tmp_df = cls._prepare_dataframe(df, columns_with_iterables or [])
         with fs.open(pq_file_name, 'wb') as pq_outfile:
-            df.to_parquet(pq_outfile, **write_kwargs)
+            _tmp_df.to_parquet(pq_outfile, **pq_kwargs)
 
         with fs.open(json_file_name, 'w') as outfile:
             json_kwargs = {'indent': 2}
@@ -437,7 +422,6 @@ class PolarsCsvWriter(CatalogFileWriter):
         cls,
         data: dict,
         df: pd.DataFrame,
-        dtype_map: dict[str, str],
         name: str,
         *,
         write_kwargs: dict,
@@ -458,7 +442,6 @@ class PolarsParquetWriter(CatalogFileWriter):
         cls,
         data: dict,
         df: pd.DataFrame,
-        dtype_map: dict[str, str],
         name: str,
         *,
         write_kwargs: dict,
