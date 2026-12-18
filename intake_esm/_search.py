@@ -31,13 +31,12 @@ def is_pattern(value):
 
 
 def is_stringtype(series):
-    # generic object: only the first non-null value is checked, to avoid scanning the
+    # generic object: iteration stops at the first non-null value, to avoid scanning the
     # whole column on every search. We support str, and sets/tuples/lists of str.
     # Mixed-type columns are classified by their first non-null value.
     if series.dtype == 'object':
-        if (non_null := series.dropna()).empty:
-            return False
-        first = non_null.iloc[0]
+        # Take the first iterable or non-null scalar (`pd.notna` is elementwise on iterables).
+        first = next((v for v in series if (not pd.api.types.is_scalar(v)) or pd.notna(v)), None)
         if isinstance(first, (set, tuple, list)):
             first = next(iter(first), None)
         return isinstance(first, str)
