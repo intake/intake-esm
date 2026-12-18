@@ -88,7 +88,7 @@ class esm_datastore(Catalog):
 
     def __init__(
         self,
-        obj: pydantic.FilePath | pydantic.AnyUrl | dict[str, typing.Any] | ESMCatalogModel,
+        obj: (pydantic.FilePath | pydantic.AnyUrl | dict[str, typing.Any] | ESMCatalogModel),
         *,
         progressbar: bool = True,
         sep: str = '.',
@@ -98,9 +98,17 @@ class esm_datastore(Catalog):
         columns_with_iterables: list[str] | None = None,
         storage_options: dict[str, typing.Any] | None = None,
         threaded: bool | None = None,
+        df_reader: typing.Literal['polars', 'pandas', 'infer'] | None = None,
         **intake_kwargs: dict[str, typing.Any],
     ):
-        """Intake Catalog representing an ESM Collection."""
+        """Intake Catalog representing an ESM Collection.
+
+        ``df_reader`` selects the CSV reader: ``polars`` (the default), ``pandas``,
+        or ``infer`` (pandas for CSV, Polars for Parquet). An explicit value takes
+        precedence over ``ITK_ESM_DF_READER``. ZIP/XZ/BZ2/ZST CSVs fall back to
+        pandas; Parquet always uses Polars. This selects file I/O, not a pluggable
+        query backend. Pandas Parquet reading and Polars writing are unsupported.
+        """
         super().__init__(**intake_kwargs)
         self.storage_options = storage_options or {}
 
@@ -136,13 +144,22 @@ class esm_datastore(Catalog):
         else:
             self.threaded = threaded
 
+        self.df_reader = df_reader or os.getenv('ITK_ESM_DF_READER', 'polars')
+        if self.df_reader not in ['polars', 'pandas', 'infer']:
+            raise ValueError(
+                f"Invalid value for `df_reader`: {self.df_reader}. Must be one of 'polars', 'pandas', or 'infer'."
+            )
+
         if isinstance(obj, ESMCatalogModel):
             self.esmcat = obj
         elif isinstance(obj, dict):
             self.esmcat = ESMCatalogModel.from_dict(obj)
         else:
             self.esmcat = ESMCatalogModel.load(
-                obj, storage_options=self.storage_options, read_kwargs=read_kwargs
+                obj,
+                storage_options=self.storage_options,
+                read_kwargs=read_kwargs,
+                df_reader=self.df_reader,
             )
 
         self.derivedcat = registry or default_registry
@@ -247,7 +264,7 @@ class esm_datastore(Catalog):
         """
 
         try:
-            pl_df = self.esmcat._frames.polars  # type:ignore[union-attr]
+            pl_df = self.esmcat._frames.polars  # type: ignore[union-attr]
         except AttributeError:
             pl_df = pl.from_pandas(self.df)
 
