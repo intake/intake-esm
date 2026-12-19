@@ -274,3 +274,20 @@ def test_CatalogFileReader_no_catalog_file(cls):
 def test_unique_uses_literal_column_names():
     frame = pl.LazyFrame({'*': [1, 2, 3], '^abc$': ['a', 'b', 'a']})
     assert FramesModel(lf=frame).unique().to_dict() == {'*': [1, 2, 3], '^abc$': ['a', 'b']}
+
+
+def test_unique_without_columns():
+    assert FramesModel(lf=pl.LazyFrame()).unique().empty
+
+
+def test_unique_flattens_only_one_level():
+    frame = pl.LazyFrame(
+        {
+            'nested': [[['z'], None], [], [['z']], [['y']]],
+            'pair': pl.Series([['x', 'y'], None, ['x', 'y'], None], dtype=pl.Array(pl.String, 2)),
+        }
+    )
+    assert FramesModel(lf=frame).unique().to_dict() == {
+        'nested': [['z'], ['y']],
+        'pair': [['x', 'y']],
+    }
