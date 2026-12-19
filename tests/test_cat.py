@@ -185,6 +185,34 @@ def test_unique_streams_parquet_columns(tmp_path, empty):
         assert math.isnan(unique['version'][1])
 
 
+@pytest.mark.parametrize('timezone', [None, 'UTC', 'Asia/Shanghai'])
+def test_unique_preserves_parquet_nanoseconds(tmp_path, timezone):
+    times = [1760000000000000123, 1760000000000000456, 1760000000000000123]
+    data = pl.DataFrame(
+        {
+            'path': ['a', 'b', 'a'],
+            'time': pl.Series(times, dtype=pl.Datetime('ns', timezone)),
+            'offset': pl.Series([123, 456, 123], dtype=pl.Duration('ns')),
+            'offsets': pl.Series([[123], [456], [123]], dtype=pl.List(pl.Duration('ns'))),
+        }
+    )
+    data.write_parquet(tmp_path / 'catalog.parquet', row_group_size=1)
+    manifest = tmp_path / 'catalog.json'
+    manifest.write_text(json.dumps({**sample_esmcat_data, 'catalog_file': 'catalog.parquet'}))
+
+    catalog = ESMCatalogModel.load(manifest)
+    unique = catalog.unique()
+    assert unique['time'] == [pd.Timestamp(t, unit='ns', tz=timezone) for t in times[:2]]
+    assert unique['offset'] == [pd.Timedelta(t, unit='ns') for t in (123, 456)]
+    assert catalog._frames.df is None
+    assert catalog._frames.pl_df is None
+
+    assert unique['offsets'] == unique['offset']
+    for name in ('time', 'offset', 'offsets'):
+        paths = [catalog.search(query={name: [v]})['path'].tolist() for v in unique[name]]
+        assert paths == [['a', 'a'], ['b']]
+
+
 def test_unique_uses_edits_to_materialized_catalog(tmp_path):
     data = pl.DataFrame({'path': ['tile-1', 'tile-2'], 'experiment': ['zeta', 'alpha']})
     data.write_parquet(tmp_path / 'catalog.parquet')
