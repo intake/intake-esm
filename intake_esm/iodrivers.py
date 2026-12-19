@@ -89,7 +89,7 @@ class FramesModel(pydantic.BaseModel):
         return {colname for colname, dtype in zip(colnames, dtypes) if dtype == pl.List}
 
     def unique(self) -> pd.Series:
-        """Stream one column at a time to avoid collecting the entire catalog."""
+        """Collect all distinct values in a single streaming query."""
         # Materialized frames may have been edited since the lazy scan was created.
         if self.df is not None:
             lazy = pl.from_pandas(self.df).lazy()
@@ -103,15 +103,17 @@ class FramesModel(pydantic.BaseModel):
             col = pl.nth(index)
             if dtype == pl.List:
                 col = col.explode()
-            distinct = col.drop_nulls().unique(maintain_order=True)
-            return lazy.select(distinct).collect(engine='streaming').to_series().to_list()
+                dtype = dtype.inner
+            col = col.drop_nulls()
+            if dtype in (pl.List, pl.Array):
+                # Polars 1.34 cannot deduplicate nested strings directly in a single query.
+                return pl.struct(col).unique(maintain_order=True).struct[0].implode()
+            return col.unique(maintain_order=True).implode()
 
-        return pd.Series(
-            {
-                name: values(i, dtype)
-                for i, (name, dtype) in enumerate(lazy.collect_schema().items())
-            }
-        )
+        exprs = [values(i, dtype) for i, dtype in enumerate(lazy.collect_schema().dtypes())]
+        if not exprs:
+            return pd.Series({})
+        return pd.Series(lazy.select(exprs).collect(engine='streaming').row(0, named=True))
 
     def nunique(self) -> pd.Series:
         """Return a series of the number of unique values for each column in the catalog."""
