@@ -80,7 +80,8 @@ about it. Using AI to help with either is fine.
 - **Say what you used.** A line in the pull request description is enough.
 - **Put AI-written descriptions and comments in a `<details>` block**, with the
   model's name as the summary. Use the space above it for anything you want to say
-  in your own words. Getting help with wording or using voice to text there is fine.
+  in your own words. Getting help with wording or using voice to text there is fine,
+  and so is quoting the prompt you gave the model.
 - **Autonomous agents, such as OpenClaw, are allowed if they say so.** They should
   state what they are, who they are acting for and what they were asked to do. The
   person behind the agent still needs to review the diff, and to write a short summary

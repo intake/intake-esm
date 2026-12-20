@@ -90,11 +90,20 @@ checking step in CI.
   </details>
   ```
 
-- Never write outside that block, except for template headings and the bot statement
-  below. The space above it is for the user's own words, so otherwise leave it empty
-  or use their exact text. The only exception is if the user asks for help wording
-  something or is using voice to text: then you can tidy up what they said, but keep
-  their meaning and don't add points of your own.
+- Never write outside that block, except for template headings, the `Prompt:` label and
+  the bot statement below. The space above it is for the user's own words, so otherwise
+  leave it empty or use their exact text. The only exception is if the user asks for
+  help wording something or is using voice to text: then you can tidy up what they said,
+  but keep their meaning and don't add points of your own.
+- You can use the user's prompt as the human description. Quote it word for word above
+  the block, leaving out anything private:
+
+  ```markdown
+  Prompt:
+
+  > The user's prompt here
+  ```
+
 - If you are acting autonomously (e.g. as an OpenClaw bot), start with this
   statement, above the block so it is visible: "I am an OpenClaw bot acting on behalf
   of @username. Their request was: _"their request"_". Quote the request accurately,
@@ -110,7 +119,8 @@ checking step in CI.
 - **Never open a PR without human interaction.** First ask the user to summarise the
   changes in their own words, then wait for their reply, however long it takes. This
   applies to autonomous agents too, and being told to open a PR up front doesn't
-  replace the summary. If you can't reach a human, don't open the PR.
+  replace the summary. A prompt that already describes the changes does count. If you
+  can't reach a human, don't open the PR.
 - Put the user's summary under "Change Summary" in the PR description, above your
   `<details>` block. Don't write the summary for them or offer one to approve.
 - When opening a PR, fill in `.github/pull_request_template.md` and link the
