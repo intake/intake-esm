@@ -10,8 +10,8 @@ dependencies:
   - fastprogress >=1.0.0
   - flaky >= 3.8.0
   - gcsfs >=2024.12
-  - h5netcdf >=0.8.1
-  - h5py
+  - h5netcdf-h5py >=0.8.1
+  - hypothesis
   - ipython
   - itables
   - matplotlib
