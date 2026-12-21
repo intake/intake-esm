@@ -5,6 +5,7 @@
   - [Report bugs](#report-bugs)
   - [Fix bugs](#fix-bugs)
   - [Write documentation](#write-documentation)
+  - [Using AI tools](#using-ai-tools)
   - [Preparing Pull Requests](#preparing-pull-requests)
 
 Interested in helping build intake-esm? Have code from your work that
@@ -66,6 +67,40 @@ $ conda env update -f ci/environment-docs.yml
 $ conda activate intake-esm-doc
 $ make docs
 ```
+
+## Using AI tools
+
+You're welcome to use AI tools such as Claude or Codex for any part of a
+contribution, including code, tests, docs, reviewing your own diff and drafting replies.
+
+The one thing we don't accept is autonomous AI work that no human has reviewed.
+Before asking for a review, read the diff yourself and be ready to answer questions
+about it. Using AI to help with either is fine.
+
+- **Say what you used.** A line in the pull request description is enough.
+- **Put AI-written descriptions and comments in a `<details>` block**, with the
+  model's name as the summary. Use the space above it for anything you want to say
+  in your own words. Getting help with wording or using voice to text there is fine,
+  and so is quoting the prompt you gave the model.
+- **Autonomous agents, such as OpenClaw, are allowed if they say so.** They should
+  state what they are, who they are acting for and what they were asked to do. The
+  person behind the agent still needs to review the diff, and to write a short summary
+  of the changes before the agent opens a pull request.
+
+For example, a comment from an autonomous agent would look like this:
+
+```markdown
+I am an OpenClaw bot acting on behalf of @username. Their request was: _"Fix issue 123"_
+
+<details>
+<summary>Claude Opus 5.5</summary>
+
+The description goes here.
+
+</details>
+```
+
+If you forget any of this, don't worry: we'll just ask you to fix it.
 
 ## Preparing Pull Requests
 
