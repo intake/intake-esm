@@ -10,8 +10,8 @@ dependencies:
   - flaky >=3.8.0
   - fsspec >=2024.12
   - gcsfs >=2024.12
-  - h5netcdf >=0.8.1
-  - h5py
+  - h5netcdf-h5py >=0.8.1
+  - hypothesis
   - intake >=2.0
   - ipython
   - itables
