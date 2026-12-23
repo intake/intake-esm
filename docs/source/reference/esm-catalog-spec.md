@@ -71,6 +71,11 @@ They should be either [URIs](https://en.wikipedia.org/wiki/Uniform_Resource_Iden
 | assets              | [Assets Object](#assets-object)                           | **REQUIRED.** Description of how the assets (data files) are referenced in the CSV/parquet catalog file.                                                               |
 | aggregation_control | [Aggregation Control Object](#aggregation-control-object) | **OPTIONAL.** Description of how to support aggregation of multiple assets into a single xarray data set.                                                              |
 
+In addition to the specification fields above, intake-esm recognizes an optional
+top-level `message` string. For example, adding `"message": "This catalog is no longer updated. Use the 2026 catalog instead."`
+to the catalog JSON displays a notice above the summary table when a user views the catalog in a notebook.
+The message is displayed as plain text.
+
 ### Attribute Object
 
 An attribute object describes a column in the catalog CSV/parquet file.

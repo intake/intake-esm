@@ -125,6 +125,7 @@ class ESMCatalogModel(pydantic.BaseModel):
     catalog_file: pydantic.StrictStr | None = None
     description: pydantic.StrictStr | None = None
     title: pydantic.StrictStr | None = None
+    message: pydantic.StrictStr | None = None
     last_updated: datetime.datetime | datetime.date | None = None
     _df: pd.DataFrame | None = pydantic.PrivateAttr()
     _frames: FramesModel | None = pydantic.PrivateAttr()
@@ -229,7 +230,7 @@ class ESMCatalogModel(pydantic.BaseModel):
             )
 
         file_writer_kwargs = {
-            'data': self.model_dump().copy(),
+            'data': self.model_dump(exclude={'message'} if self.message is None else None),
             'df': self.df,
             'name': name,
             'directory': directory,
