@@ -93,8 +93,8 @@ class FramesModel(pydantic.BaseModel):
         # Materialized frames may have been edited since the lazy scan was created.
         if self.df is not None:
             lazy = pl.from_pandas(self.df).lazy()
-        elif self.pl_df is not None:
-            lazy = self.pl_df.lazy()
+        elif self.lf is not None:
+            lazy = self.lf
         else:
             lazy = self.lazy
 
@@ -116,19 +116,7 @@ class FramesModel(pydantic.BaseModel):
             return pd.Series({})
         result = lazy.select(exprs).collect(engine='streaming')
 
-        def as_list(column):
-            # Python datetime and timedelta truncate nanoseconds to microseconds.
-            dtype = schema[column.name]
-            series = column[0]
-            if isinstance(dtype, pl.Datetime) and dtype.time_unit == 'ns':
-                return [
-                    pd.Timestamp(n, unit='ns', tz=dtype.time_zone) for n in series.cast(pl.Int64)
-                ]
-            if series.dtype == pl.Duration('ns'):
-                return [pd.Timedelta(n, unit='ns') for n in series.cast(pl.Int64)]
-            return series.to_list()
-
-        return pd.Series({col.name: as_list(col) for col in result})
+        return pd.Series({col.name: col[0].to_list() for col in result})
 
     def nunique(self) -> pd.Series:
         """Return a series of the number of unique values for each column in the catalog."""
